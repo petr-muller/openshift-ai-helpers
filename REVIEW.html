@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>openshift-eng/ai-helpers#841</title><style>
+:root { --bg:#fff; --fg:#1f2328; --muted:#59636e; --border:#d1d9e0; --code-bg:#f6f8fa;
+  --link:#0969da; --red:#cf222e; --amber:#9a6700; --green:#1a7f37; --blue:#0969da; --gray:#59636e; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3; --muted:#9198a1;
+  --border:#3d444d; --code-bg:#151b23; --link:#4493f8; --red:#f85149; --amber:#d29922;
+  --green:#3fb950; --blue:#4493f8; --gray:#9198a1; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--fg);
+  font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif; }
+main { max-width:52rem; margin:0 auto; padding:2rem 1rem 4rem; }
+h1 { font-size:1.6rem; margin:0 0 .25rem; line-height:1.3; }
+h2 { font-size:1.25rem; margin:2.25rem 0 .75rem; padding-bottom:.3rem; border-bottom:1px solid var(--border); }
+h3 { font-size:1.05rem; margin:1.5rem 0 .5rem; }
+h4 { font-size:1rem; margin:1.25rem 0 .5rem; }
+a { color:var(--link); }
+code, pre { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:.875em; }
+code { background:var(--code-bg); padding:.1em .35em; border-radius:4px; }
+pre { background:var(--code-bg); padding:.75rem 1rem; border-radius:6px; overflow-x:auto; line-height:1.45; }
+pre code { background:none; padding:0; }
+blockquote { margin:0; padding:0 1rem; color:var(--muted); border-left:3px solid var(--border); }
+ul, ol { padding-left:1.5rem; }
+.meta { color:var(--muted); font-size:.9rem; margin:.25rem 0 1rem; }
+.meta code { font-size:.85em; }
+.badges { display:flex; flex-wrap:wrap; gap:.5rem; margin:.75rem 0; }
+.badge, .tag { display:inline-block; border:1px solid currentColor; border-radius:999px;
+  padding:.05rem .6rem; font-size:.8rem; font-weight:600; white-space:nowrap; }
+.tag { margin-right:.4rem; vertical-align:.1em; }
+.c-red { color:var(--red); } .c-amber { color:var(--amber); } .c-green { color:var(--green); }
+.c-blue { color:var(--blue); } .c-gray { color:var(--gray); }
+details { margin:1rem 0; } summary { cursor:pointer; color:var(--muted); font-size:.9rem; }
+</style></head><body><main>
+<h1>feat(openshift-developer): treat needs-rebase as CI work</h1>
+<div class="meta"><a href="https://github.com/openshift-eng/ai-helpers/pull/841">openshift-eng/ai-helpers#841</a> · base <code>main</code> · head_sha <code>63debb85d96a</code> · reviewed_at <code>2026-11-03T15:26:02Z</code></div>
+<div class="badges"><span class="badge c-red">verdict: request-changes</span></div>
+<h2>Verdict</h2>
+<p>The approach is sound and well-tested; tighten one control-flow ambiguity in <code>address-ci-failures</code> Step 0b before merge so a no-op "rebase" cannot silently defer genuine failures.</p>
+<p>Adding <code>needs-rebase</code> as a synthetic <code>bucket: &quot;rebase&quot;</code> check and teaching <code>ci_decision</code> to compare runs by <code>name</code>+<code>link</code> are both minimal, correctly scoped changes with good unit coverage. <code>make update</code> is a no-op and the version bump is consistent. The remaining concern is in the prose the agent executes, not the Python: the "skip when up to date" branch does not explicitly gate the rebase step, which can mis-set <code>REBASE_RESULT</code> to <code>rebased</code> and, via Step 0b item 8, cause all other failing checks to be deferred on an unchanged HEAD.</p>
+<h2>What this PR does</h2>
+<ul>
+<li>Maps PR labels to synthetic check entries via a shared <code>scripts/label_checks.py</code>; <code>needs-rebase</code> becomes <code>{&quot;name&quot;:&quot;label/needs-rebase&quot;,&quot;state&quot;:&quot;LABEL&quot;,&quot;bucket&quot;:&quot;rebase&quot;,&quot;link&quot;:&quot;&quot;}</code> and is appended to <code>failing_checks</code>.
+</li>
+<li>Changes <code>ci_decision</code> to compare <code>(name, link)</code> sets instead of names, so a retest of the same check on the same HEAD that fails again reopens <code>CI_WORK=yes</code>.
+</li>
+<li>Adds <code>address-ci-failures</code> Step 0b: strip rebase entries, rebase onto the base branch, resolve conflicts, verify, and either publish (pipeline in <code>--ci</code>, confirmed force-push otherwise) or report failure.
+</li>
+<li>Defers other failing checks after a real rebase, since they ran against the pre-rebase HEAD.
+</li>
+<li>Updates both SKILL descriptions, the plugin README, and bumps <code>openshift-developer</code> to 1.1.37 in <code>plugin.json</code> and <code>marketplace.json</code>.
+</li></ul>
+<h2>Findings</h2>
+<h3><span class="tag c-amber">should-fix</span>No-op rebase can be recorded as <code>rebased</code>, deferring real failures</h3>
+<ul>
+<li>where: <code>plugins/openshift-developer/skills/address-ci-failures/SKILL.md:131-140</code>
+</li>
+<li>concern: Step 2 computes <code>REBASE_RESULT=up_to_date</code> but step 3 then unconditionally says <code>git rebase</code>. If a stale <code>needs-rebase</code> label survives (the Prow-lag case this step explicitly anticipates) and the agent runs the no-op rebase, recording <code>rebased</code> makes step 8 defer every other failure even though HEAD did not move. A genuine PR-caused failure would then be neither fixed nor reported. Make the skip explicit (e.g. gate steps 3-5 on <code>REBASE_RESULT</code> being unset, or use an <code>else</code>).
+</li>
+<li>excerpt:<pre><code>2. **Skip when up to date**: Prow can take a few minutes to remove the label after a push.
+
+   ```sh
+   git fetch &quot;$TARGET_REMOTE&quot; &quot;$BASE_BRANCH&quot; || exit 1
+   if git merge-base --is-ancestor &quot;$TARGET_REMOTE/$BASE_BRANCH&quot; HEAD; then
+     REBASE_RESULT=up_to_date
+   fi
+   ```
+
+3. **Rebase**: `git rebase &quot;$TARGET_REMOTE/$BASE_BRANCH&quot;`.</code></pre>
+</li></ul>
+<h3><span class="tag c-gray">nit</span>Label lookup block is ambiguous about the <code>--failing-checks</code> path</h3>
+<ul>
+<li>where: <code>plugins/openshift-developer/skills/address-ci-failures/SKILL.md:41-46</code>
+</li>
+<li>concern: The shell block sits in the main flow, and only a preceding clause says to use it "Without <code>--failing-checks</code>". Its placement before the <code>--failing-checks</code> bullet invites running it unconditionally, where a transient label fetch would <code>exit 1</code> despite the checks already being supplied. There is also no concrete shell to derive <code>REBASE_REQUESTED</code> from the provided array. Consider two explicit branches, with a <code>jq</code> one-liner for the <code>--failing-checks</code> case.
+</li>
+<li>excerpt:<pre><code>`has-review-work` also reports labels that need branch work as synthetic entries with `&quot;state&quot;: &quot;LABEL&quot;`. Before any other filtering, remove every entry with `&quot;bucket&quot;: &quot;rebase&quot;` ... Without `--failing-checks`, derive the label entries with the same mapping `has-review-work` uses. Stop if the lookup fails; a failed lookup is not &quot;no label&quot;:
+
+   ```sh
+   PR_LABELS_JSON=$(gh pr view &quot;$PR_NUMBER&quot; --repo &quot;$REPO&quot; --json labels) || exit 1
+   LABEL_ENTRIES=$(printf &#x27;%s&#x27; &quot;$PR_LABELS_JSON&quot; | python3 &quot;${CLAUDE_SKILL_DIR}/../has-review-work/scripts/label_checks.py&quot;) || exit 1
+   REBASE_REQUESTED=$(printf &#x27;%s&#x27; &quot;$LABEL_ENTRIES&quot; | jq &#x27;any(.[]; .bucket == &quot;rebase&quot;)&#x27;)
+   ```</code></pre>
+</li></ul>
+<h3><span class="tag c-gray">nit</span>Import order breaks alphabetical grouping</h3>
+<ul>
+<li>where: <code>plugins/openshift-developer/skills/has-review-work/scripts/collect_review_work.py:19-21</code>
+</li>
+<li>concern: <code>is_slash_command_only</code> sorts before <code>label_checks</code>; the new import was inserted between them. No linter enforces this, so it is purely cosmetic.
+</li>
+<li>excerpt:<pre><code>from filter_optional_checks import filter_checks
+from label_checks import label_checks, validate_labels
+from is_slash_command_only import is_slash_command_only</code></pre>
+</li></ul>
+<h2>Checked</h2>
+<ul>
+<li><code>python3 -m pytest plugins/openshift-developer/skills/has-review-work/scripts/ -q</code>: 51 passed, 5 subtests passed.
+</li>
+<li><code>skillsaw 0.19.0</code> (the <code>make lint</code> tool) against the repo: 0 errors, 0 warnings, grade A+, baseline unchanged (4 pre-existing stale entries only).
+</li>
+<li><code>make update</code> equivalents (<code>fix_frontmatter_quotes.py</code>, <code>sync_marketplace_versions.py</code>) produce no diff; <code>plugin.json</code> and <code>marketplace.json</code> both report 1.1.37.
+</li>
+<li>The exact CLI invocation documented in Step 0 works: valid labels emit the rebase entry, <code>[]</code> emits <code>[]</code>, invalid JSON exits 1 with nothing on stdout; the <code>jq</code> expression yields <code>true</code>/<code>false</code>.
+</li>
+<li>Backward compatibility for callers that omit <code>link</code>: <code>check_runs</code> normalizes missing/empty to <code>&quot;&quot;</code>, and <code>test_previous_checks_without_a_link_match_empty_link</code> covers it.
+</li>
+<li>Cross-references resolve: <code>address-review-pr</code> Step 3.5 and Step 2's <code>gh api</code> comment pattern both exist.
+</li>
+<li>No in-repo consumer of <code>FAILING_CHECKS</code> needs the rebase exception; the PR correctly records that as an <code>openshift/release</code> follow-up.
+</li>
+<li><code>has-review-work</code> still emits the same four <code>--ci</code> lines; <code>FAILING_CHECKS</code> gains entries but keeps its shape.
+</li></ul>
+<h2>Open questions</h2>
+<ul>
+<li>Retest detection now depends on <code>link</code> changing per run. For a status context whose <code>target_url</code> is stable (or empty), a rerun will not change the <code>(name, link)</code> tuple and the second failure stays <code>CI_WORK=no</code>. Is that acceptable, and should the SKILL call out the limitation? This is fine for Prow, where the job URL is unique per run.
+</li>
+<li>Would an <code>address-ci-failures</code> eval case for the <code>needs-rebase</code> path be worthwhile? The skill already has classification evals, but none exercises Step 0b. Not required for this PR.
+</li></ul>
+</main></body></html>
